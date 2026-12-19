@@ -27,19 +27,35 @@ keyer (single or double lever). The library can be used to easily create keyers,
 door openers, alarm clocks and many more applications at very moderate cost. It can also be mixed with other
 applications in the same chip.
 
-Components of the application can be left out or included on as needed, reducing the memory footprint. The library 
+Components of the application can be left out or included as needed, reducing the memory footprint. The library 
 can be found in the file yack.c 
 
-To demonstrate the library, a standard keyer application has been written which can be found in main.c
+To demonstrate the library, a standard keyer application has been written which can be found in main.c.
+Hardware connections and timing constants are defined in yack.h
 
 This document describes the operation of the keyer from a user perspective
 
-Version: 0.87
+Version: 0.88
+
+
+@section whatsnew What is new in version 0.88
+
+- <b>Speed potentiometer.</b> The command button pin (PB2) can also carry a potentiometer that sets the keying speed 
+  between 15 and 45 WPM. See @ref pot. It is enabled by POTSPEED in yack.h.
+- <b>Finer speed steps.</b> The internal heartbeat is now 1 ms instead of 5 ms. All keying times are a whole number of 
+  heartbeats, so with 5 ms only 12 different speeds were possible between 15 and 45 WPM; with 1 ms there are 29 
+  (see @ref actualspeed).
+- <b>Start-up greeting</b> is now "OK" (was "73").
+- <b>Version command</b> (V) answers with "0r88", i.e. 0.88, where R stands for the decimal point.
+- <b>Command button pull-up.</b> With POTSPEED enabled the internal pull-up resistor on PB2 is switched off. Either the 
+  potentiometer circuit or an external pull-up resistor must therefore be present.
+- All timeouts in seconds are unchanged.
+
 
 @section hw Hardware
 
 As is, the library is configured to run on a ATTINY85 cpu, as shipped, with its internal oscillator at 8MHz, 
-and prescaled to 1MHz.
+and prescaled to 1MHz (the factory setting of the clock divider fuse).
 
 The ATTINY85 comes with 8KB of Flash memory and 512 Byte each for RAM and EEPROM. It can be ported to other AVR chips
 if these have sufficient features to support the intended application. As the library was written in C, processors without
@@ -47,26 +63,119 @@ internal stack will not work with this application unless significantly rewritte
 
 Hardware connections are defined in yack.h 
 
-- Pin 1 : PB5 - RESET (Can be used for additional button)
+- Pin 1 : PB5 - RESET (not used by the keyer software; leave it as the reset line, it is needed for in-circuit programming. An external pull-up of 4.7 to 10 kOhm to Vcc is recommended, so that RF from a nearby transmitter cannot reset the chip. Do not add a capacitor to GND: it disturbs programming)
 - Pin 2 : PB3 - DIT (towards GND, buffer with 10nF cap)
 - Pin 3 : PB4 - DAH (towards GND, buffer with 10nF cap)
 - Pin 4 : GND
-- Pin 5 : PB0 - TX key line (polarity configurable)
+- Pin 5 : PB0 - TX key line (polarity configurable with command F)
 - Pin 6 : PB1 - Sidetone (Connect a piezo disc)
-- Pin 7 : PB2 - Command button (towards GND)
-- Pin 8 : VCC (5V)
+- Pin 7 : PB2 - Command button (towards GND) and, optionally, the speed potentiometer (see below)
+- Pin 8 : VCC (5V; a single 3V lithium coin cell also works)
+
+
+@subsection pot Speed potentiometer
+
+The command button and a speed potentiometer share pin 7 (PB2). The pin is read in two ways: digitally, to detect a press
+of the command button, and with the analog-to-digital converter (ADC), to read the potentiometer. The ADC uses the supply
+voltage as reference, so the readings do not depend on the supply voltage.
+
+The voltage on the pin tells what is connected:
+
+- Command button pressed: about 0 V (GND). Command key handling, no speed reading.
+- Potentiometer connected: about 0.65 to 0.95 x Vcc (see circuit). Speed 15 to 45 WPM.
+- Nothing connected (external pull-up): about Vcc. Potentiometer ignored, speed as without potentiometer.
+
+<b>Circuit.</b> Connect a voltage divider to PB2: resistor R1 from Vcc to one end of the potentiometer, the other end of the 
+potentiometer through resistor R2 to GND, and the wiper to PB2. The command button stays connected between PB2 and GND; 
+when pressed it simply pulls the wiper to ground.
+
+@verbatim
+Vcc -- R1 --+-- potentiometer P (top end)
+            |      wiper ------------- PB2 ---- command button -- GND
+GND -- R2 --+-- potentiometer P (bottom end)
+@endverbatim
+
+Turning the wheel towards the R1 (Vcc) end gives a higher speed. If your potentiometer works the wrong way round, 
+swap its two outer connections.
+
+With the wiper at position x (0 = R2 end, 1 = R1 end) the voltage on the pin is:
+
+@verbatim
+V / Vcc = (R2 + x * P) / (R1 + P + R2)
+@endverbatim
+
+Example: R1 = 1.5 kOhm, P = 10 kOhm, R2 = 22 kOhm gives about 0.66 x Vcc at the bottom end and 0.95 x Vcc at the top end. 
+In practice the lowest value is a few percent lower because of component tolerances (a 10 kOhm potentiometer is often 20% off).
+
+Rules for choosing the resistors:
+
+- The lowest voltage must stay safely above the logic-high threshold of the ATtiny85 input, which the datasheet gives 
+  as 0.6 x Vcc. If it is too low, the keyer sees a pressed command button and starts command mode on its own. 
+  Aim for at least 0.65 x Vcc.
+- The highest voltage must stay below POTADCNONE (1000 of 1023, i.e. 0.977 x Vcc), or the keyer decides that no 
+  potentiometer is connected.
+- A larger R2 raises the lowest voltage and narrows the range; a smaller R2 does the opposite.
+
+<b>Calibration.</b> The conversion from voltage to speed is a straight line between POTADCMIN (15 WPM) and POTADCMAX (45 WPM) 
+in yack.h. The ADC value is the voltage divided by Vcc and multiplied by 1023. The defaults, 654 (0.64 x Vcc) and 
+972 (0.95 x Vcc), were measured on the prototype and are only correct for a circuit with the same values. To adapt them:
+
+- Measure the voltage on pin 7 (with the potentiometer connected) at both ends of the rotation, and divide each by the 
+  supply voltage you measured at the same moment.
+- Multiply by 1023 and enter the results as POTADCMIN (lowest position) and POTADCMAX (highest position). Rebuild and 
+  program the chip.
+- Check with command W: the lowest position must give 15 and the highest 45. If the lowest position gives more than 15, 
+  POTADCMIN is set too low; if the highest position gives less than 45, POTADCMAX is set too high. Readings below POTADCMIN 
+  or above POTADCMAX are clamped to 15 and 45 WPM, so a small margin gives a short dead zone at the ends.
+
+<b>Behaviour with the potentiometer.</b>
+
+- The potentiometer is read every 40 ms. A change of less than 3 ADC steps is ignored to suppress noise.
+- While a potentiometer is connected it overrules every other speed setting: the speed stored in EEPROM, the R command 
+  and the command key with the paddles. The latter still gives the dit-dah feedback but has no lasting effect.
+- The speed is never stored in EEPROM because of a potentiometer change alone. If another setting is changed (for example 
+  the pitch), the speed that is valid at that moment is stored along with it.
+- Nothing is read while the command button is pressed. The potentiometer is read once at power-up, before the greeting 
+  is played.
+- If the pin reads at or near Vcc (no potentiometer connected), the keyer keeps the last speed and can again be set 
+  with the command key and the paddles.
+- Farnsworth spacing (command Z) is not affected by the potentiometer.
+
+<b>External pull-up resistor and building without the potentiometer.</b> With POTSPEED enabled, the keyer switches off the 
+internal pull-up resistor of PB2, because it would distort the potentiometer voltage. <b>The pin must therefore never be left 
+floating:</b> use either the potentiometer circuit above or, when you only want the command button, an external pull-up 
+resistor from PB2 to Vcc (for example 100 kOhm). Without one of them the keyer sees random levels on the command pin and may 
+start command mode by itself.
+
+To build the original keyer without potentiometer support, comment out "#define POTSPEED" in yack.h. The internal pull-up is 
+then used again, and everything else behaves as in version 0.87.
+
+<b>Current consumption.</b> The voltage divider is connected to the supply continuously, including in sleep mode. With 
+R1 + P + R2 = 33.5 kOhm it draws about 150 uA at 5V (90 uA at 3V), which is much more than the few microamps of the 
+chip itself. For battery operation switch the supply off with a switch, or use much higher resistor values (not tested).
+
 
 @section usage Usage
 
-After reset in default mode, the keyer operates as regular IAMBIC keyer in IAMBIC B at 15 WPM
-(words per minute = 60 CPM), with 800 Hz side tone. By default, the transmitter keying signal is
-positive.
+After reset in default mode, the keyer plays "OK" (sidetone only) to show that it is alive. The keyer operates as 
+regular IAMBIC keyer in IAMBIC B at 15 WPM (words per minute = 60 CPM), with 800 Hz side tone. By default, the 
+transmitter keying signal is positive.
+
+After 30 seconds without paddle or button activity the ATTINY85 automatically powers down into an ultra low-power 
+mode to conserve power. A press of the command button or a touch of either paddle wakes it up again. The keyer does not 
+power down while a beacon is running (command N). Without a potentiometer the chip draws only a few microamps in this 
+state, which makes battery power from a single 3V lithium coin cell very practical; see @ref pot if a potentiometer is fitted.
 
 @subsection speed Speed Change
 
-Speed can be changed by pressing and holding the command key while operating the DIT and DAH paddles.
-DIT reduces speed while DAH increases speed. The keyer plays an alternating sequence of dit and dah while
-changing speed without keying the transmitter.
+The keying speed can be set between 5 and 50 WPM (15 WPM after a reset).
+
+- <b>Potentiometer:</b> if a potentiometer is fitted it determines the speed (15 to 45 WPM) and overrules the methods below.
+- <b>Command key and paddles:</b> press and hold the command key while operating the DIT and DAH paddles, in any mode. 
+  DIT reduces the speed and DAH increases it, one WPM per step. The keyer plays an alternating sequence of dit and dah 
+  while changing speed, without keying the transmitter. The new speed is stored in EEPROM when the command key is released.
+
+The command W reports the current speed.
 
 @subsection cmode Command mode
 
@@ -74,106 +183,179 @@ Pressing the command button without changing speed will switch the keyer into co
 confirmed with the '?' character. Another press of the same button takes the keyer back into regular
 keyer mode and will be confirmed by the 'SK' prosign.
 
-During command mode the transceiver is never keyed and sidetone is always activated. Further
-functions can be accessed by keying one-letter commands as listed below.
+During command mode the transceiver is never keyed and sidetone is always activated. The exceptions are command U (Tune) and
+the playback of messages (E, I, T, M), which key the transmitter if keying is enabled. Further functions can be accessed 
+by keying one-letter commands as listed below.
+
+A command that changes a setting writes it to EEPROM right away and is then confirmed by an 'R' after a short pause. Commands 
+that only report or play something (V, P, W, U, C and the like) also end with an 'R'. The message playback commands do not. 
+If the keyed character is not a command, or a locked command is used while the configuration is locked, the keyer answers with 
+the error prosign (8 dits).
+
+The unit remains in command mode for subsequent commands and times out to normal mode with an 'SK' after 5 seconds without a 
+keyed character (15 seconds after the playback of a message). The keyer can also be returned to normal mode with a press 
+of the command button.
 
 @subsubsection Version V - Version
 
-The keyer responds with the current keyer software version number
+The keyer responds with the current keyer software version number. Version 0.88 is sent as "0R88"; the letter R stands 
+for the decimal point.
 
 @subsubsection pitch P - Pitch
 
-Allows modifying the sidetone pitch to a higher or lower level. A sequence of dits will be played
-and the pitch can be modified with the dit and dah paddles. If no paddle is touched for 5 seconds, 
-the acknowledgment signal 'R' is sounded and the mode terminates, leaving the user in command mode.
+Allows modifying the sidetone pitch to a higher or lower level. A sequence of ten dits is played. The DIT paddle lowers the 
+pitch and the DAH paddle raises it, within a range of 400 to 1500 Hz. Every touch of a paddle restarts the sequence of ten 
+dits. When ten dits have been played without a paddle being touched, the acknowledgment signal 'R' is sounded and the mode 
+terminates, writing the new pitch to EEPROM and leaving the user in command mode. A press of the command button ends the mode 
+at once, keeping the new pitch.
 
 @subsubsection reset R - Reset
 
-All settings are returned to their default values except for the stored messages in the message buffers. 
-Restored settings include speed and pitch, Paddle Swap, TX level inversion, sidetone and TX keyer settings.
+All settings are returned to their default values except for the stored messages and the beacon interval. Restored settings 
+are the speed (15 WPM), the pitch (800 Hz), the Farnsworth setting (no extra pause), the keyer mode (Iambic B), paddle swap 
+(off), TX level inversion (off), sidetone (on) and TX keying (on). With a speed potentiometer connected, the speed immediately 
+returns to the potentiometer setting.
 
 @subsubsection tune U - Tune mode
 
 The transceiver is keyed for a duration of 20 seconds for tuning purposes. Tuning mode is aborted once either
-DIT or DAH paddles are touched or the control key is pressed.
+DIT or DAH paddles are touched or the command button is pressed.
 
 @subsubsection ia A - IAMBIC A
 
-Keyer sets IAMBIC A as permanent keying mode. An 'R' is sounded to acknowledge the request.
+Keyer sets IAMBIC A as permanent keying mode. The setting is written to EEPROM and an 'R' is sounded to acknowledge the request.
 
 @subsubsection ib B - IAMBIC B
 
-Keyer sets IAMBIC B as permanent keying mode. An 'R' is sounded to acknowledge the request.
+Keyer sets IAMBIC B as permanent keying mode. The setting is written to EEPROM and an 'R' is sounded to acknowledge the request.
 
 @subsubsection ultimatic L - Ultimatic
 
-Sets the keyer into ULTIMATIC mode. In Ultimatic mode always the last paddle to be touched is repeated indefinitely
-when paddles are squeezed
+Sets the keyer into ULTIMATIC mode as permanent keying mode. In Ultimatic mode the last paddle to be touched is repeated 
+indefinitely when the paddles are squeezed. The setting is written to EEPROM and an 'R' is sounded to acknowledge the request.
 
-@subsubsection dahprio D - DAH priority mode. In squeezed state a sequence of DAHs is sent.
+@subsubsection dahprio D - DAH priority mode
 
-Some of the first generation keyers exhibited this behaviour so the chip can simulate that
+Sets the keyer into DAH priority mode as permanent keying mode. In squeezed state a sequence of DAHs is sent. The setting is 
+written to EEPROM and an 'R' is sounded to acknowledge the request. Some of the first generation keyers exhibited this 
+behaviour so the chip can simulate that.
 
 @subsubsection swap X - Paddle swapping
 
-DIT and DAH paddles are swapped. An 'R' is sounded to acknowledge the request.
+DIT and DAH paddles are swapped. The setting is written to EEPROM and an 'R' is sounded to acknowledge the request.
 
 @subsubsection side S - Sidetone toggle
 
 The built-in sidetone generator setting is toggled (ON -> OFF or OFF -> ON). NOTE: This setting is only of relevance 
-for regular keying mode. Sidetone is always on in command mode. An 'R' is sounded to acknowledge the request.
+for regular keying mode. Sidetone is always on in command mode. The setting is written to EEPROM and an 'R' is sounded 
+to acknowledge the request.
 
 @subsubsection txtog K - TX Keying toggle
 
 Toggles the setting of the TX keyer output. In default state the keyer switches the output line when it is in keyer mode. 
-Toggling this setting enables or disables that function. NOTE: Keying is always off in Command mode. An 'R' is sounded to 
-acknowledge the request.
+Toggling this setting enables or disables that function. NOTE: Keying is always off in command mode, except for tuning and 
+message playback. The setting is written to EEPROM and an 'R' is sounded to acknowledge the request.
 
 @subsubsection farnsworth Z - Set Farnsworth pause
 
-Allows setting of an extended inter-character pause in all sending modes, which makes fast keying easier to understand. 
-Note that this of course only influences RECEPTION, not TRANSMISSION. If you desire farnsworth mode in transmission, please 
-manually pause during characters.
+Allows setting of an extended inter-character pause, which makes fast keying easier to understand. The keyer plays the 
+character 'A' (dit-dah) repeatedly. Touching the DAH paddle decreases the extra pause, touching the DIT paddle increases it. 
+Each step adds one dot length (at the current speed) after every character that the keyer sends itself; 0 means no extra pause. 
+When ten characters have been played without a paddle being touched, the acknowledgment signal 'R' is sounded and the mode 
+terminates, writing the new setting to EEPROM and leaving the user in command mode. A press of the command button ends the 
+mode at once, keeping the new setting.
+
+Note that the extra pause only affects what the keyer plays itself: messages, the beacon, the callsign trainer and the 
+command-mode responses. It does not affect manual keying with the paddles; if you want Farnsworth spacing in manual 
+transmission, please pause manually between characters.
  
 @subsubsection lvtog F (Flip) - TX level inverter toggle
 
-This function toggles wether the "active" level on the keyer output is VCC or GND. The default is VCC. This setting 
-is dependent on the attached keying circuit. An 'R' is sounded to acknowledge the request.
+This function toggles whether the "active" level on the keyer output is VCC or GND. The default is VCC. This setting 
+is dependent on the attached keying circuit. The setting is written to EEPROM and an 'R' is sounded to acknowledge the request.
 
 @subsubsection query W - Query current WPM speed
 
-Keyer responds with current keying speed in WPM.
+The keyer responds with the current keying speed in WPM. This is the speed that has been set (by the potentiometer or with 
+the command key). Because keying times are a whole number of heartbeats, the speed that is actually sent can be up to 
+about one WPM higher; see @ref actualspeed. A press of the command button interrupts the answer and returns to command mode.
 
 @subsubsection msgrec 1, 2, 3, 4 - Record internal messages 1, 2, 3 or 4
 
-The keyer immediately responds with "1" or "2" or "3" or "4" after which a message up to 100 characters can be keyed at current WPM speed.
-After 5 seconds of inactivity the message is played back once and then stored in EEPROM. Choosing "1" or "2" or "3" or "4" but not keying 
-a new message deletes the chosen message buffer content. A command key press during the recording function returns the keyer to
-command mode, leaving the memory unchanged.
+The keyer immediately responds with "1" or "2" or "3" or "4" after which a message of about 100 characters can be keyed at the 
+current WPM speed. The paddles produce sidetone only. If no paddle is touched for 5 seconds, the message is stored in EEPROM, 
+the acknowledgment signal 'R' is sounded and the mode terminates, leaving the user in command mode. If the message gets too 
+long, the error prosign is sounded and recording starts again from the beginning.
 
-@subsubsection msgplay E, I, T and M - Play back internal messages 1 or 2 or 3 or 4. 
+If nothing is keyed, the error prosign is sounded and the stored message is left unchanged. A press of the command button 
+during recording returns the keyer to command mode, leaving the memory unchanged. A freshly programmed chip contains the 
+texts "message 1" to "message 4".
 
-A press of the command key immediately returns the keyer to command mode so another memory may be played. A second command key press
-returns keyer to normal mode for a QSO. The stored messages 1, 2, 3, or 4 are played back with keying enabled (if configured). 
+@subsubsection msgplay E, I, T and M - Play back internal messages 1, 2, 3 or 4. 
+
+The stored messages 1, 2, 3, or 4 are played back with keying enabled (if configured). A press of the command button aborts 
+the message and immediately returns the keyer to normal mode for a QSO, with an 'SK' confirmation. After the message plays to 
+completion, the keyer remains in command mode with no 'R' indication, so another message playback sequence may be started. 
+If no additional command is keyed within 15 seconds, the keyer returns to normal mode with an 'SK' confirmation.
 
 @subsubsection beacon N - Automatic Beacon
 
 The keyer responds with 'N' after which a number between 0 and 9999 can be keyed. After a 5 second timeout the keyer
-responds by repeating the number and 'R'. Once the keyer returns to keyer mode, the content of message buffer 4 is
-repeated in intervals of n seconds. The setting is preserved in EEPROM so the chip can be used as a fox hunt keyer.
+responds by repeating the number and 'R'; a number above 9999 is answered with the error prosign. Once the keyer returns to 
+normal mode, the content of message buffer 4 is repeated in intervals of n seconds (the interval is counted in normal mode 
+only). The setting is preserved in EEPROM so the chip can be used as a fox hunt keyer. While a beacon is active the keyer 
+does not power down.
 
 Returning to command mode and entering an interval of 0 (or none at all) stops beacon mode.
 
 @subsubsection lock 0 - Lock configuration
 
-The 0 command locks or unlocks the main configuration items but not speed, pitch and playback functions.
+The 0 (zero) command locks or unlocks the main configuration items: R, A, B, L, D, X, S, K, Z, F, the message recording 
+commands (1, 2, 3, 4) and the beacon (N). The commands V, P, U, W, C and the message playback (E, I, T, M) remain available. 
+The speed can still be changed with the command button and the paddles. The lock status is stored in EEPROM and is therefore 
+kept when the keyer is switched off. Keying 0 again unlocks.
 
 @subsubsection trainer C - Callsign trainer
 
-The keyer plays a generated callsign (sidetone only) and the user must repeat it. If it was repeated correctly, 'R' is 
-played and the next callsign is given. If a mistake was sensed, the error prosign (8 dits) is sounded and
-the current callsign is repeated again for the user to try once more. If nothing is keyed for 10 seconds, the keyer returns
-to command mode.
+The keyer plays a generated callsign (two letters, a digit and two letters; sidetone only) and the user must repeat it with 
+the paddles. If it was repeated correctly, 'R' is played and the next callsign is given. If a mistake was sensed, the error 
+prosign (8 dits) is sounded and the current callsign is repeated again for the user to try once more. If nothing is keyed 
+for 10 seconds, or the command button is pressed, the keyer returns to command mode.
 
+
+@section actualspeed Actual keying speed
+
+All times in the keyer are a whole number of heartbeats of 1 ms, in particular the length of a dot, which is 
+1200 / speed beats (rounded down). The speed that is really sent is therefore 1200 / (number of beats per dot) WPM, which 
+is equal to or slightly higher than the nominal speed. In the range of 15 to 45 WPM only the following nominal speeds differ 
+noticeably from the speed that is sent:
+
+- 28 WPM: 42 beats per dot, sent at 28.6 WPM
+- 31 WPM: 38 beats per dot, sent at 31.6 WPM
+- 37 WPM: 32 beats per dot, sent at 37.5 WPM
+- 38 WPM: 31 beats per dot, sent at 38.7 WPM
+- 39 WPM: 30 beats per dot, sent at 40.0 WPM
+- 42 WPM: 28 beats per dot, sent at 42.9 WPM
+- 43 WPM: 27 beats per dot, sent at 44.4 WPM
+- 45 WPM: 26 beats per dot, sent at 46.2 WPM
+
+Between 15 and 45 WPM there are 29 different speeds; the nominal speeds 39 and 40 and the speeds 43 and 44 are sent at the 
+same speed. With the former heartbeat of 5 ms there were only 12 different speeds in this range.
+
+The absolute accuracy of the speed is that of the internal RC oscillator of the chip, a few percent.
+
+
+@section config Configuration constants in yack.h
+
+- YACKBEAT (1): heartbeat length in milliseconds (a whole number; at 1 MHz CPU clock 1 or 2 is possible).
+- POWERSAVE, PSTIME (on, 30): power-down mode and the idle time in seconds before it starts.
+- MINWPM, MAXWPM, DEFWPM (5, 50, 15): speed limits and default speed.
+- POTSPEED (defined): enables the speed potentiometer on PB2; comment out to disable.
+- POTBEATS (40): heartbeats between two potentiometer readings (40 ms).
+- POTHYST (3): ADC steps a reading must change before it is accepted.
+- POTWPMMIN, POTWPMMAX (15, 45): speed at the lowest and highest potentiometer position.
+- POTADCMIN, POTADCMAX (654, 972): ADC readings (0 to 1023) at the lowest and highest position. Adapt to the circuit.
+- POTADCBTN (511): readings below this are taken for the command button and ignored.
+- POTADCNONE (1000): readings at or above this mean no potentiometer connected.
 
 */
